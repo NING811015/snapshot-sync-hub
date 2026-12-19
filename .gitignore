@@ -1,0 +1,61 @@
+# 1. 金鑰、憑證與環境變數
+.env
+.env.*
+!.env.example
+*.secret
+*.pem
+*.key
+*.p12
+credentials.json
+token.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+
+# 2. Notion 原始匯出、個資與帳務檔
+notion_export/
+raw_data/
+private/
+backup/
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.zip
+*.sqlite
+*.db
+
+# 3. GAS / Clasp 與本機部署腳本
+.clasp.json
+.clasprc.json
+*.bat
+*.cmd
+*.ps1
+
+# 4. AI 工具規則與個人設定
+GEMINI.md
+CLAUDE.md
+AGENTS.md
+.gemini/
+.vscode/
+.idea/
+
+# 5. 前端 PWA / Node.js / Firebase 本機暫存
+node_modules/
+dist/
+build/
+.cache/
+.firebase/
+*.log
+npm-debug.log*
+firebase-debug.log*
+database-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# 6. 作業系統與暫存檔
+Thumbs.db
+desktop.ini
+.DS_Store
+*.tmp
+*.bak
+~$*
