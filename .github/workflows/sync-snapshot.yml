@@ -1,0 +1,98 @@
+name: Sync Code Snapshot (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      project_id:
+        description: "Project identifier registered in GAS bridge (also used as <project_id>.txt)"
+        required: true
+        type: string
+      hub_repo:
+        description: "Public hub repository in 'owner/repo' format hosting the sync scripts"
+        required: true
+        type: string
+      hub_ref:
+        description: "Branch, tag, or commit SHA of the hub repository"
+        required: false
+        type: string
+        default: "main"
+      max_file_kb:
+        description: "Skip single files larger than this KB"
+        required: false
+        type: number
+        default: 200
+      max_total_kb:
+        description: "Abort if total snapshot exceeds this KB"
+        required: false
+        type: number
+        default: 8192
+      extra_excludes:
+        description: "Optional comma-separated glob patterns to exclude"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      SNAPSHOT_ENDPOINT:
+        description: "GAS Web App /exec URL"
+        required: true
+      SNAPSHOT_TOKEN:
+        description: "Per-project sync token registered in GAS ScriptProperties"
+        required: true
+
+jobs:
+  sync-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          path: target-repo
+          fetch-depth: 1
+
+      - name: Checkout snapshot-sync-hub scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.hub_repo }}
+          ref: ${{ inputs.hub_ref }}
+          path: sync-hub
+          sparse-checkout: |
+            scripts
+          sparse-checkout-cone-mode: true
+
+      - name: Pack whitelist files and scan for high-risk secrets
+        env:
+          EXTRA_EXCLUDES: ${{ inputs.extra_excludes }}
+          PROJECT_ID: ${{ inputs.project_id }}
+          MAX_FILE_KB: ${{ inputs.max_file_kb }}
+          MAX_TOTAL_KB: ${{ inputs.max_total_kb }}
+        run: |
+          args=(
+            --repo-dir target-repo
+            --project-name "$PROJECT_ID"
+            --output "${RUNNER_TEMP}/${PROJECT_ID}.txt"
+            --max-file-kb "$MAX_FILE_KB"
+            --max-total-kb "$MAX_TOTAL_KB"
+          )
+          if [ -n "$EXTRA_EXCLUDES" ]; then
+            IFS=',' read -ra patterns <<< "$EXTRA_EXCLUDES"
+            for p in "${patterns[@]}"; do
+              trimmed="$(echo "$p" | xargs)"
+              if [ -n "$trimmed" ]; then
+                args+=(--extra-exclude "$trimmed")
+              fi
+            done
+          fi
+          python3 sync-hub/scripts/pack_and_scan.py "${args[@]}"
+
+      - name: Upload snapshot to Google Drive via GAS bridge
+        env:
+          SNAPSHOT_ENDPOINT: ${{ secrets.SNAPSHOT_ENDPOINT }}
+          SNAPSHOT_TOKEN: ${{ secrets.SNAPSHOT_TOKEN }}
+          PROJECT_ID: ${{ inputs.project_id }}
+        run: |
+          python3 sync-hub/scripts/upload_snapshot.py \
+            --project-id "$PROJECT_ID" \
+            --snapshot-file "${RUNNER_TEMP}/${PROJECT_ID}.txt"
