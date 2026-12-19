@@ -77,6 +77,7 @@ EXCLUDED_DIRS = {
     "temp",
     ".cache",
     "logs",
+    "icons",
 }
 
 EXCLUDED_LOCKFILES = {
@@ -425,7 +426,7 @@ def main() -> int:
     parser.add_argument("--repo-dir", default=".", help="Repository root directory")
     parser.add_argument("--project-name", required=True, help="Display project name")
     parser.add_argument("--output-dir", required=True, help="Output directory for <project>_code.txt and <project>_docs.txt")
-    parser.add_argument("--max-file-kb", type=int, default=200, help="Skip files larger than this KB")
+    parser.add_argument("--max-file-kb", type=int, default=500, help="Skip files larger than this KB")
     parser.add_argument("--max-total-kb", type=int, default=8192, help="Abort if combined snapshot exceeds this KB")
     parser.add_argument("--extra-exclude", action="append", default=[], help="Extra glob exclude pattern")
     args = parser.parse_args()

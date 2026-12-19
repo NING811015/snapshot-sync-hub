@@ -20,7 +20,7 @@ on:
         description: "Skip single files larger than this KB"
         required: false
         type: number
-        default: 200
+        default: 500
       max_total_kb:
         description: "Abort if combined snapshot exceeds this KB"
         required: false
