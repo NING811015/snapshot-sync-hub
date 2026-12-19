@@ -416,6 +416,7 @@ def render_snapshot(
         sections.append(fence)
         sections.append("")
 
+    sections.extend(["---", "END OF SNAPSHOT", ""])
     return "\n".join(sections).encode("utf-8")
 
 
