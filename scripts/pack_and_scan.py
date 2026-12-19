@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
-Pack core plain-text source files into a single AI-friendly Markdown-formatted
-snapshot (.txt) and scan for high-risk private credentials before upload.
+Pack core plain-text source files into AI-friendly Markdown-formatted snapshots:
+  - <project>_code.txt : source code & config files (non-.md)
+  - <project>_docs.txt : Markdown documentation files (.md), omitted if none exist
+
+Scans ALL included files (both code and docs) for high-risk private credentials
+BEFORE writing any output file. If any file triggers an unexempted rule, exits
+with code 2 and writes nothing so neither part is uploaded.
 """
 
 from __future__ import annotations
@@ -170,7 +175,7 @@ SECRET_RULES: list[SecretRule] = [
     SecretRule(
         "stripe_live_key",
         "Stripe Live / Restricted Secret Key",
-        re.compile(r"\b(?:sk_live|rk_live)_[0-9A-Za-z]{24,}\b"),
+        re.compile(r"\b(?:sk_live|rk_live)_[0-9a-zA-Z]{24,}\b"),
     ),
     SecretRule(
         "slack_token_or_webhook",
@@ -352,7 +357,6 @@ def git_info(repo_root: Path) -> tuple[str, str]:
 
 
 def fence_for_content(content: str) -> str:
-    # Ensure code fence never collides with backticks inside the file
     longest = 0
     for m in re.finditer(r"`+", content):
         if len(m.group(0)) > longest:
@@ -360,13 +364,68 @@ def fence_for_content(content: str) -> str:
     return "`" * max(3, longest + 1)
 
 
+def is_doc_file(rel_path: str) -> bool:
+    return Path(rel_path).suffix.lower() == ".md"
+
+
+def render_snapshot(
+    project_name: str,
+    part: str,
+    branch: str,
+    sha: str,
+    now_utc: str,
+    files: list[tuple[str, str]],
+    skipped_oversized: list[tuple[str, int]],
+    max_file_kb: int,
+) -> bytes:
+    part_label = "Documentation (.md)" if part == "docs" else "Source Code & Config"
+    sections: list[str] = [
+        f"# Code Snapshot: {project_name} ({part})",
+        "",
+        f"- **Project**: `{project_name}`",
+        f"- **Part**: `{part}` ({part_label})",
+        f"- **Branch**: `{branch}`",
+        f"- **Commit**: `{sha}`",
+        f"- **Updated**: `{now_utc}`",
+        f"- **Included Files**: {len(files)}",
+        "",
+        "## File Index",
+        "",
+    ]
+
+    for rel_path, content in files:
+        line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
+        sections.append(f"- `{rel_path}` ({line_count} lines)")
+
+    if skipped_oversized:
+        sections.extend(["", "## Skipped Oversized Files", ""])
+        for rel_path, size in skipped_oversized:
+            sections.append(f"- `{rel_path}` ({size // 1024} KB > {max_file_kb} KB limit)")
+
+    sections.extend(["", "---", ""])
+
+    for rel_path, content in files:
+        ext = Path(rel_path).suffix.lower()
+        lang = LANG_MAP.get(ext, "")
+        fence = fence_for_content(content)
+        body = content if content.endswith("\n") or content == "" else content + "\n"
+        sections.append(f"## {rel_path}")
+        sections.append("")
+        sections.append(f"{fence}{lang}")
+        sections.append(body.rstrip("\n"))
+        sections.append(fence)
+        sections.append("")
+
+    return "\n".join(sections).encode("utf-8")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Pack and scan repository snapshot.")
+    parser = argparse.ArgumentParser(description="Pack split (code/docs) repository snapshots and scan secrets.")
     parser.add_argument("--repo-dir", default=".", help="Repository root directory")
     parser.add_argument("--project-name", required=True, help="Display project name")
-    parser.add_argument("--output", required=True, help="Output snapshot file path")
+    parser.add_argument("--output-dir", required=True, help="Output directory for <project>_code.txt and <project>_docs.txt")
     parser.add_argument("--max-file-kb", type=int, default=200, help="Skip files larger than this KB")
-    parser.add_argument("--max-total-kb", type=int, default=8192, help="Abort if total snapshot exceeds this KB")
+    parser.add_argument("--max-total-kb", type=int, default=8192, help="Abort if combined snapshot exceeds this KB")
     parser.add_argument("--extra-exclude", action="append", default=[], help="Extra glob exclude pattern")
     args = parser.parse_args()
 
@@ -375,8 +434,10 @@ def main() -> int:
     max_file_bytes = args.max_file_kb * 1024
     max_total_bytes = args.max_total_kb * 1024
 
-    included_files: list[tuple[str, Path, str]] = []
-    skipped_oversized: list[tuple[str, int]] = []
+    code_files: list[tuple[str, str]] = []
+    docs_files: list[tuple[str, str]] = []
+    skipped_code: list[tuple[str, int]] = []
+    skipped_docs: list[tuple[str, int]] = []
     all_findings: list[dict[str, str | int]] = []
 
     for dirpath, dirnames, filenames in os.walk(repo_root):
@@ -394,8 +455,9 @@ def main() -> int:
             except OSError:
                 continue
 
+            doc_flag = is_doc_file(rel_path)
             if size > max_file_bytes:
-                skipped_oversized.append((rel_path, size))
+                (skipped_docs if doc_flag else skipped_code).append((rel_path, size))
                 continue
 
             if is_binary_file(abs_path):
@@ -413,10 +475,14 @@ def main() -> int:
             if findings:
                 all_findings.extend(findings)
 
-            included_files.append((rel_path, abs_path, content))
+            if doc_flag:
+                docs_files.append((rel_path, content))
+            else:
+                code_files.append((rel_path, content))
 
+    # Block BOTH parts if ANY file in code or docs contains an unexempted high-risk secret
     if all_findings:
-        print("::error::High-risk secret(s) detected. Snapshot upload aborted!", file=sys.stderr)
+        print("::error::High-risk secret(s) detected. Entire snapshot sync aborted (neither code nor docs will be uploaded)!", file=sys.stderr)
         for item in all_findings:
             print(
                 f"  - {item['file']}:{item['line']} [{item['rule_id']}] "
@@ -433,59 +499,42 @@ def main() -> int:
     branch, sha = git_info(repo_root)
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    sections: list[str] = [
-        f"# Code Snapshot: {args.project_name}",
-        "",
-        f"- **Project**: `{args.project_name}`",
-        f"- **Branch**: `{branch}`",
-        f"- **Commit**: `{sha}`",
-        f"- **Updated**: `{now_utc}`",
-        f"- **Included Files**: {len(included_files)}",
-        "",
-        "## File Index",
-        "",
-    ]
+    outputs: list[tuple[str, Path, bytes, int, int]] = []
+    out_dir = Path(args.output_dir)
 
-    for rel_path, _, content in included_files:
-        line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
-        sections.append(f"- `{rel_path}` ({line_count} lines)")
+    if code_files:
+        code_bytes = render_snapshot(
+            args.project_name, "code", branch, sha, now_utc, code_files, skipped_code, args.max_file_kb
+        )
+        outputs.append(("code", out_dir / f"{args.project_name}_code.txt", code_bytes, len(code_files), len(skipped_code)))
 
-    if skipped_oversized:
-        sections.extend(["", "## Skipped Oversized Files", ""])
-        for rel_path, size in skipped_oversized:
-            sections.append(f"- `{rel_path}` ({size // 1024} KB > {args.max_file_kb} KB limit)")
+    if docs_files:
+        docs_bytes = render_snapshot(
+            args.project_name, "docs", branch, sha, now_utc, docs_files, skipped_docs, args.max_file_kb
+        )
+        outputs.append(("docs", out_dir / f"{args.project_name}_docs.txt", docs_bytes, len(docs_files), len(skipped_docs)))
 
-    sections.extend(["", "---", ""])
-
-    for rel_path, _, content in included_files:
-        ext = Path(rel_path).suffix.lower()
-        lang = LANG_MAP.get(ext, "")
-        fence = fence_for_content(content)
-        body = content if content.endswith("\n") or content == "" else content + "\n"
-        sections.append(f"## {rel_path}")
-        sections.append("")
-        sections.append(f"{fence}{lang}")
-        sections.append(body.rstrip("\n"))
-        sections.append(fence)
-        sections.append("")
-
-    final_text = "\n".join(sections)
-    encoded = final_text.encode("utf-8")
-    if len(encoded) > max_total_bytes:
+    total_bytes = sum(len(item[2]) for item in outputs)
+    if total_bytes > max_total_bytes:
         print(
-            f"::error::Snapshot size ({len(encoded) // 1024} KB) exceeds limit ({args.max_total_kb} KB).",
+            f"::error::Combined snapshot size ({total_bytes // 1024} KB) exceeds limit ({args.max_total_kb} KB).",
             file=sys.stderr,
         )
         return 3
 
-    out_path = Path(args.output)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(encoded)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for part, path, encoded, file_count, skipped_count in outputs:
+        path.write_bytes(encoded)
+        print(
+            f"Snapshot built [{part}]: {path} | files={file_count} | "
+            f"skipped_oversized={skipped_count} | bytes={len(encoded)} | commit={sha}"
+        )
 
-    print(
-        f"Snapshot built: {out_path} | files={len(included_files)} | "
-        f"skipped_oversized={len(skipped_oversized)} | bytes={len(encoded)} | commit={sha}"
-    )
+    if not docs_files:
+        print(f"Snapshot skipped [docs]: no .md files found for {args.project_name}")
+    if not code_files:
+        print(f"Snapshot skipped [code]: no code/config files found for {args.project_name}")
+
     return 0
 
 

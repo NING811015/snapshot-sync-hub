@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       project_id:
-        description: "Project identifier registered in GAS bridge (also used as <project_id>.txt)"
+        description: "Project identifier registered in GAS bridge (outputs <project_id>_code.txt and <project_id>_docs.txt)"
         required: true
         type: string
       hub_repo:
@@ -22,7 +22,7 @@ on:
         type: number
         default: 200
       max_total_kb:
-        description: "Abort if total snapshot exceeds this KB"
+        description: "Abort if combined snapshot exceeds this KB"
         required: false
         type: number
         default: 8192
@@ -62,17 +62,19 @@ jobs:
             scripts
           sparse-checkout-cone-mode: true
 
-      - name: Pack whitelist files and scan for high-risk secrets
+      - name: Pack split snapshots (code/docs) and scan for high-risk secrets
         env:
           EXTRA_EXCLUDES: ${{ inputs.extra_excludes }}
           PROJECT_ID: ${{ inputs.project_id }}
           MAX_FILE_KB: ${{ inputs.max_file_kb }}
           MAX_TOTAL_KB: ${{ inputs.max_total_kb }}
         run: |
+          out_dir="${RUNNER_TEMP}/snapshots"
+          rm -rf "$out_dir"
           args=(
             --repo-dir target-repo
             --project-name "$PROJECT_ID"
-            --output "${RUNNER_TEMP}/${PROJECT_ID}.txt"
+            --output-dir "$out_dir"
             --max-file-kb "$MAX_FILE_KB"
             --max-total-kb "$MAX_TOTAL_KB"
           )
@@ -87,12 +89,21 @@ jobs:
           fi
           python3 sync-hub/scripts/pack_and_scan.py "${args[@]}"
 
-      - name: Upload snapshot to Google Drive via GAS bridge
+      - name: Upload snapshot parts to Google Drive via GAS bridge
         env:
           SNAPSHOT_ENDPOINT: ${{ secrets.SNAPSHOT_ENDPOINT }}
           SNAPSHOT_TOKEN: ${{ secrets.SNAPSHOT_TOKEN }}
           PROJECT_ID: ${{ inputs.project_id }}
         run: |
-          python3 sync-hub/scripts/upload_snapshot.py \
-            --project-id "$PROJECT_ID" \
-            --snapshot-file "${RUNNER_TEMP}/${PROJECT_ID}.txt"
+          out_dir="${RUNNER_TEMP}/snapshots"
+          for part in code docs; do
+            file="${out_dir}/${PROJECT_ID}_${part}.txt"
+            if [ -f "$file" ]; then
+              python3 sync-hub/scripts/upload_snapshot.py \
+                --project-id "$PROJECT_ID" \
+                --part "$part" \
+                --snapshot-file "$file"
+            else
+              echo "Skipping part '${part}' (no matching files in repository)."
+            fi
+          done
