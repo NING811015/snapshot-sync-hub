@@ -47,13 +47,13 @@ jobs:
       contents: read
     steps:
       - name: Checkout target repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: target-repo
           fetch-depth: 1
 
       - name: Checkout snapshot-sync-hub scripts
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.hub_repo }}
           ref: ${{ inputs.hub_ref }}
